@@ -2,7 +2,9 @@ import 'dotenv/config';
 import { createMindArenaApp } from './app.js';
 
 const PORT = Number(process.env.PORT || 4000);
-const { server, gameManager } = createMindArenaApp();
+const { server, gameManager, store } = createMindArenaApp();
+
+await store.ready;
 
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`\n⚡ MIND ARENA Server running on http://localhost:${PORT}`);

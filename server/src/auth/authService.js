@@ -13,7 +13,11 @@ const AVATARS = [
 ];
 
 export function getJwtSecret() {
-  return process.env.JWT_SECRET || 'mind-arena-dev-jwt-secret-key';
+  if (process.env.JWT_SECRET) return process.env.JWT_SECRET;
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('JWT_SECRET must be configured in production.');
+  }
+  return 'mind-arena-dev-jwt-secret-key';
 }
 
 export function hashPassword(password) {
