@@ -2,9 +2,28 @@
   "rules": {
     ".read": false,
     ".write": false,
-    "history": {
-      "$userId": {
-        ".indexOn": ["endedAt"]
+    "publicRooms": {
+      ".read": "auth != null"
+    },
+    "rooms": {
+      "$roomCode": {
+        ".read": "auth != null && data.child('players').child(auth.uid).exists()"
+      }
+    },
+    "playerQuestions": {
+      "$roomCode": {
+        "$userId": {
+          ".read": "auth != null && auth.uid === $userId && root.child('rooms').child($roomCode).child('players').child(auth.uid).exists()"
+        }
+      }
+    },
+    "presence": {
+      "$roomCode": {
+        "$userId": {
+          ".read": "auth != null && root.child('rooms').child($roomCode).child('players').child(auth.uid).exists()",
+          ".write": "auth != null && auth.uid === $userId",
+          ".validate": "newData.isBoolean()"
+        }
       }
     }
   }

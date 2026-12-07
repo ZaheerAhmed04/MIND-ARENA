@@ -1,10 +1,33 @@
 import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
+import { onDisconnect, onValue, ref, set } from 'firebase/database';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from './AuthContext';
-import { emitWithAck, getSocket } from '../services/socket';
+import { apiRequest } from '../services/api';
+import { auth, database } from '../services/firebase';
 import { soundFX } from '../utils/sound';
 
 const ArenaContext = createContext(null);
+
+function deserializeRoom(value) {
+  if (!value) return null;
+  const players = Object.values(value.players || {});
+  return {
+    ...value,
+    players,
+    readyCount: players.filter((player) => player.isReady).length,
+  };
+}
+
+function emptyPlayerStats() {
+  return {
+    energy: 100,
+    score: 0,
+    questionsSolved: 0,
+    correctAnswers: 0,
+    incorrectAnswers: 0,
+    status: 'active',
+  };
+}
 
 export function ArenaProvider({ children }) {
   const { user, token } = useAuth();
@@ -12,318 +35,342 @@ export function ArenaProvider({ children }) {
 
   const [connected, setConnected] = useState(false);
   const [room, setRoom] = useState(null);
+  const [roomCode, setRoomCode] = useState(null);
   const [match, setMatch] = useState(null);
   const [leaderboard, setLeaderboard] = useState([]);
   const [currentQuestion, setCurrentQuestion] = useState(null);
   const [questionNumber, setQuestionNumber] = useState(1);
   const [questionStartedAtMs, setQuestionStartedAtMs] = useState(null);
-  const [myStats, setMyStats] = useState({
-    energy: 100,
-    score: 0,
-    questionsSolved: 0,
-    correctAnswers: 0,
-    incorrectAnswers: 0,
-    status: 'active',
-  });
+  const [serverTimeOffsetMs, setServerTimeOffsetMs] = useState(0);
+  const [myStats, setMyStats] = useState(emptyPlayerStats);
   const [lastAnswerFeedback, setLastAnswerFeedback] = useState(null);
   const [energyPulse, setEnergyPulse] = useState(null);
   const [matchResults, setMatchResults] = useState(null);
   const [arenaNotice, setArenaNotice] = useState(null);
-
-  const userRef = useRef(user);
-  userRef.current = user;
+  const previousRoomRef = useRef(null);
+  const resultMatchIdRef = useRef(null);
+  const heartbeatInFlightRef = useRef(false);
 
   useEffect(() => {
-    if (!token || !user) {
+    if (!database || !user) {
       setConnected(false);
-      return;
+      return undefined;
     }
 
-    const socket = getSocket(token);
-    if (!socket) return;
-
-    const onConnect = () => {
-      setConnected(true);
-      socket.emit('sync_state', {}, (res) => {
-        if (res?.room) setRoom(res.room);
-        if (res?.match) {
-          setMatch(res.match);
-          setLeaderboard(res.match.leaderboard || []);
-        }
-        if (res?.myState) {
-          setMyStats({
-            energy: res.myState.energy,
-            score: res.myState.score,
-            questionsSolved: res.myState.questionsSolved,
-            correctAnswers: res.myState.correctAnswers,
-            incorrectAnswers: res.myState.incorrectAnswers,
-            status: res.myState.status,
-          });
-          setQuestionNumber(res.myState.questionNumber);
-          setCurrentQuestion(res.myState.question);
-          setQuestionStartedAtMs(res.myState.questionStartedAtMs);
-        }
-      });
-    };
-
-    const onDisconnect = () => setConnected(false);
-
-    const onRoomCreated = ({ room: createdRoom }) => {
-      setRoom(createdRoom);
-    };
-
-    const onRoomUpdated = ({ room: updatedRoom, resetToLobby }) => {
-      setRoom(updatedRoom);
-      if (resetToLobby) {
-        setMatch(null);
-        setMatchResults(null);
-        setCurrentQuestion(null);
-        setLastAnswerFeedback(null);
-        navigate(`/lobby/${updatedRoom.roomCode}`);
+    const connectedRef = ref(database, '.info/connected');
+    let active = true;
+    const stop = onValue(connectedRef, async (snapshot) => {
+      const online = snapshot.val() === true;
+      setConnected(online);
+      if (!online || !roomCode || !auth?.currentUser) return;
+      try {
+        const presenceRef = ref(database, `presence/${roomCode}/${user.id}`);
+        await onDisconnect(presenceRef).set(false);
+        if (active) await set(presenceRef, true);
+      } catch (error) {
+        if (active) setArenaNotice(error.message || 'Could not update your online status.');
       }
-    };
-
-    const onPlayerJoined = ({ player, room: updatedRoom }) => {
-      setRoom(updatedRoom);
-      if (player && player.userId !== userRef.current?.id) {
-        soundFX.join(userRef.current?.soundEnabled);
+    }, (error) => {
+      if (active) {
+        setConnected(false);
+        setArenaNotice(error.message || 'Realtime Database connection failed.');
       }
-    };
-
-    const onPlayerLeft = ({ displayName, kicked }) => {
-      if (displayName) {
-        setArenaNotice(kicked ? `${displayName} was removed by the Host.` : `${displayName} left the room.`);
-      }
-    };
-
-    const onKicked = ({ reason }) => {
-      setRoom(null);
-      setMatch(null);
-      setArenaNotice(reason || 'You were removed from the room by the Host.');
-      navigate('/dashboard');
-    };
-
-    const onGameStarted = (payload) => {
-      setMatchResults(null);
-      setLastAnswerFeedback(null);
-      setMatch(payload);
-      setLeaderboard(payload.leaderboard || []);
-      setMyStats({
-        energy: 100,
-        score: 0,
-        questionsSolved: 0,
-        correctAnswers: 0,
-        incorrectAnswers: 0,
-        status: 'active',
-      });
-      navigate(`/arena/${payload.roomCode}`);
-    };
-
-    const onQuestionStarted = (payload) => {
-      setQuestionNumber(payload.questionNumber);
-      setCurrentQuestion(payload.question);
-      setQuestionStartedAtMs(payload.startedAtMs);
-    };
-
-    const onAnswerResult = (payload) => {
-      setLastAnswerFeedback(payload);
-      if (payload.isCorrect) {
-        soundFX.correct(userRef.current?.soundEnabled);
-      } else {
-        soundFX.wrong(userRef.current?.soundEnabled);
-      }
-      setMyStats((prev) => ({
-        ...prev,
-        energy: payload.energy,
-        score: payload.score,
-        questionsSolved: prev.questionsSolved + 1,
-        correctAnswers: prev.correctAnswers + (payload.isCorrect ? 1 : 0),
-        incorrectAnswers: prev.incorrectAnswers + (payload.isCorrect ? 0 : 1),
-      }));
-    };
-
-    const onEnergyUpdated = (payload) => {
-      if (payload.userId === userRef.current?.id) {
-        setMyStats((prev) => ({ ...prev, energy: payload.energy }));
-        if (payload.delta !== 0) {
-          setEnergyPulse({ delta: payload.delta, key: Date.now() });
-        }
-      }
-      setLeaderboard((prev) =>
-        prev.map((p) => (p.userId === payload.userId ? { ...p, energy: payload.energy } : p))
-      );
-    };
-
-    const onLeaderboardUpdated = (payload) => {
-      setLeaderboard(payload.leaderboard || []);
-      const me = (payload.leaderboard || []).find((p) => p.userId === userRef.current?.id);
-      if (me) {
-        setMyStats({
-          energy: me.energy,
-          score: me.score,
-          questionsSolved: me.questionsSolved,
-          correctAnswers: me.correctAnswers,
-          incorrectAnswers: me.incorrectAnswers,
-          status: me.status,
-        });
-      }
-    };
-
-    const onPlayerEliminated = (payload) => {
-      if (payload.userId === userRef.current?.id) {
-        soundFX.eliminated(userRef.current?.soundEnabled);
-        setMyStats((prev) => ({ ...prev, energy: 0, status: 'eliminated' }));
-      }
-      setArenaNotice(`${payload.displayName} has been eliminated!`);
-    };
-
-    const onPlayerDisconnected = (payload) => {
-      setArenaNotice(`${payload.displayName} disconnected.`);
-    };
-
-    const onPlayerReconnected = (payload) => {
-      setArenaNotice(`${payload.displayName} reconnected.`);
-    };
-
-    const onGameFinished = (payload) => {
-      setMatchResults(payload);
-      setMatch((prev) => (prev ? { ...prev, status: 'completed' } : prev));
-      setLeaderboard(payload.rankings || []);
-      if (payload.winner?.userId === userRef.current?.id) {
-        soundFX.victory(userRef.current?.soundEnabled);
-      }
-      navigate(`/results/${payload.matchId}`);
-    };
-
-    socket.on('connect', onConnect);
-    socket.on('disconnect', onDisconnect);
-    socket.on('room_created', onRoomCreated);
-    socket.on('room_updated', onRoomUpdated);
-    socket.on('player_joined', onPlayerJoined);
-    socket.on('player_left', onPlayerLeft);
-    socket.on('kicked_from_room', onKicked);
-    socket.on('game_started', onGameStarted);
-    socket.on('question_started', onQuestionStarted);
-    socket.on('answer_result', onAnswerResult);
-    socket.on('energy_updated', onEnergyUpdated);
-    socket.on('leaderboard_updated', onLeaderboardUpdated);
-    socket.on('player_eliminated', onPlayerEliminated);
-    socket.on('player_disconnected', onPlayerDisconnected);
-    socket.on('player_reconnected', onPlayerReconnected);
-    socket.on('game_finished', onGameFinished);
-
-    if (socket.connected) onConnect();
+    });
 
     return () => {
-      socket.off('connect', onConnect);
-      socket.off('disconnect', onDisconnect);
-      socket.off('room_created', onRoomCreated);
-      socket.off('room_updated', onRoomUpdated);
-      socket.off('player_joined', onPlayerJoined);
-      socket.off('player_left', onPlayerLeft);
-      socket.off('kicked_from_room', onKicked);
-      socket.off('game_started', onGameStarted);
-      socket.off('question_started', onQuestionStarted);
-      socket.off('answer_result', onAnswerResult);
-      socket.off('energy_updated', onEnergyUpdated);
-      socket.off('leaderboard_updated', onLeaderboardUpdated);
-      socket.off('player_eliminated', onPlayerEliminated);
-      socket.off('player_disconnected', onPlayerDisconnected);
-      socket.off('player_reconnected', onPlayerReconnected);
-      socket.off('game_finished', onGameFinished);
+      active = false;
+      stop();
+    };
+  }, [database, roomCode, user?.id]);
+
+  useEffect(() => {
+    if (!database || !user || !roomCode) {
+      previousRoomRef.current = null;
+      return undefined;
+    }
+
+    previousRoomRef.current = null;
+    const roomRefPath = ref(database, `rooms/${roomCode}`);
+    const stopRoom = onValue(roomRefPath, (snapshot) => {
+      const nextRoom = deserializeRoom(snapshot.val());
+      const previous = previousRoomRef.current;
+      if (!nextRoom) {
+        setRoom(null);
+        setMatch(null);
+        setLeaderboard([]);
+        setCurrentQuestion(null);
+        return;
+      }
+
+      if (previous) {
+        const oldIds = new Set(previous.players.map((player) => player.userId));
+        const newIds = new Set(nextRoom.players.map((player) => player.userId));
+        const joined = nextRoom.players.find((player) => !oldIds.has(player.userId));
+        const left = previous.players.find((player) => !newIds.has(player.userId));
+        if (joined && joined.userId !== user.id) soundFX.join(user.soundEnabled);
+        if (left) setArenaNotice(`${left.displayName} left the room.`);
+        const oldMine = previous.game?.leaderboard?.find((player) => player.userId === user.id);
+        const newMine = nextRoom.game?.leaderboard?.find((player) => player.userId === user.id);
+        if (oldMine && newMine && oldMine.energy !== newMine.energy) {
+          setEnergyPulse({ delta: newMine.energy - oldMine.energy, key: Date.now() });
+        }
+
+        if (previous.status === 'completed' && nextRoom.status === 'waiting') {
+          setMatch(null);
+          setMatchResults(null);
+          setCurrentQuestion(null);
+          setLastAnswerFeedback(null);
+          resultMatchIdRef.current = null;
+          navigate(`/lobby/${nextRoom.roomCode}`);
+        } else if (previous.status === 'waiting' && nextRoom.status === 'in_progress') {
+          navigate(`/arena/${nextRoom.roomCode}`);
+        }
+      }
+
+      previousRoomRef.current = nextRoom;
+      setRoom(nextRoom);
+      const nextMatch = nextRoom.game || null;
+      setMatch(nextMatch);
+      setLeaderboard(nextMatch?.leaderboard || []);
+      const mine = nextMatch?.leaderboard?.find((player) => player.userId === user.id);
+      if (mine) {
+        setMyStats({
+          energy: mine.energy,
+          score: mine.score,
+          questionsSolved: mine.questionsSolved,
+          correctAnswers: mine.correctAnswers,
+          incorrectAnswers: mine.incorrectAnswers,
+          status: mine.status,
+        });
+      } else if (!nextMatch) {
+        setMyStats(emptyPlayerStats());
+      }
+
+      if (nextRoom.status === 'completed' && nextMatch?.matchId &&
+          resultMatchIdRef.current !== nextMatch.matchId) {
+        resultMatchIdRef.current = nextMatch.matchId;
+        const loadResult = async () => {
+          for (let attempt = 0; attempt < 4; attempt++) {
+            try {
+              const results = await apiRequest(`/api/matches/${nextMatch.matchId}`);
+              setMatchResults(results);
+              if (results.winner?.userId === user.id) soundFX.victory(user.soundEnabled);
+              navigate(`/results/${nextMatch.matchId}`);
+              return;
+            } catch (error) {
+              if (attempt === 3) {
+                setArenaNotice(error.message || 'Match results are not available yet.');
+                resultMatchIdRef.current = null;
+                return;
+              }
+              await new Promise((resolve) => setTimeout(resolve, 350));
+            }
+          }
+        };
+        loadResult();
+      }
+    }, (error) => {
+      setArenaNotice(error.message || 'You no longer have access to this room.');
+      setRoom(null);
+      setMatch(null);
+      setRoomCode(null);
+      navigate('/dashboard');
+    });
+
+    const questionRef = ref(database, `playerQuestions/${roomCode}/${user.id}`);
+    const stopQuestion = onValue(questionRef, (snapshot) => {
+      const playerQuestion = snapshot.val();
+      if (!playerQuestion) {
+        setCurrentQuestion(null);
+        return;
+      }
+      setCurrentQuestion(playerQuestion.question || null);
+      setQuestionNumber(playerQuestion.questionNumber || 1);
+      setQuestionStartedAtMs(playerQuestion.startedAtMs || null);
+    }, (error) => {
+      setArenaNotice(error.message || 'Could not synchronize your question.');
+    });
+
+    const serverOffsetRef = ref(database, '.info/serverTimeOffset');
+    const stopOffset = onValue(serverOffsetRef, (snapshot) => {
+      setServerTimeOffsetMs(Number(snapshot.val()) || 0);
+    });
+
+    return () => {
+      stopRoom();
+      stopQuestion();
+      stopOffset();
+    };
+  }, [database, roomCode, user?.id, user?.soundEnabled]);
+
+  useEffect(() => {
+    if (!user || !token) {
+      setRoomCode(null);
+      return undefined;
+    }
+    let active = true;
+    apiRequest('/api/rooms/me', { token })
+      .then((result) => {
+        if (!active) return;
+        if (result.room) {
+          setRoomCode(result.room.roomCode);
+          setRoom(result.room);
+          setMatch(result.match || null);
+          setLeaderboard(result.match?.leaderboard || []);
+          if (result.myState) {
+            setMyStats(result.myState);
+            setQuestionNumber(result.myState.questionNumber);
+            setCurrentQuestion(result.myState.question);
+            setQuestionStartedAtMs(result.myState.questionStartedAtMs);
+          }
+        }
+      })
+      .catch((error) => {
+        if (active) setArenaNotice(error.message || 'Could not restore your room session.');
+      });
+    return () => {
+      active = false;
     };
   }, [token, user?.id]);
 
-  // Actions
+  useEffect(() => {
+    if (!roomCode || !connected || !token || !room ||
+        !['waiting', 'in_progress'].includes(room.status)) return undefined;
+
+    let active = true;
+    const pulse = async () => {
+      if (!active || heartbeatInFlightRef.current) return;
+      heartbeatInFlightRef.current = true;
+      try {
+        await apiRequest(`/api/rooms/${roomCode}/heartbeat`, { method: 'POST', token });
+      } catch (error) {
+        if (active) setArenaNotice(error.message || 'Room synchronization failed.');
+      } finally {
+        heartbeatInFlightRef.current = false;
+      }
+    };
+    const intervalId = setInterval(pulse, 5000);
+    return () => {
+      active = false;
+      clearInterval(intervalId);
+    };
+  }, [roomCode, connected, token, room?.status]);
+
   const createRoom = async (payload) => {
-    const res = await emitWithAck(getSocket(token), 'create_room', payload);
-    setRoom(res.room);
-    return res.room;
+    const response = await apiRequest('/api/rooms', { method: 'POST', body: payload, token });
+    setRoom(response.room);
+    setRoomCode(response.room.roomCode);
+    return response.room;
   };
 
-  const joinRoom = async (roomCode, playerName) => {
-    const res = await emitWithAck(getSocket(token), 'join_room', { roomCode, playerName });
-    setRoom(res.room);
-    if (res.synced?.match) {
-      setMatch(res.synced.match);
-      setLeaderboard(res.synced.match.leaderboard || []);
-    }
-    if (res.synced?.myState) {
-      setMyStats(res.synced.myState);
-      setQuestionNumber(res.synced.myState.questionNumber);
-      setCurrentQuestion(res.synced.myState.question);
-      setQuestionStartedAtMs(res.synced.myState.questionStartedAtMs);
-    }
-    return res.room;
+  const joinRoom = async (code, playerName) => {
+    const response = await apiRequest(`/api/rooms/${code}/join`, {
+      method: 'POST',
+      body: { playerName },
+      token,
+    });
+    setRoom(response.room);
+    setRoomCode(response.room.roomCode);
+    return response.room;
   };
 
   const setReady = async (isReady) => {
-    const res = await emitWithAck(getSocket(token), 'player_ready', {
-      roomCode: room?.roomCode,
-      isReady,
+    const response = await apiRequest(`/api/rooms/${room?.roomCode}/ready`, {
+      method: 'POST',
+      body: { isReady },
+      token,
     });
-    setRoom(res.room);
+    setRoom(response.room);
   };
 
   const updateRoomSettings = async (settings) => {
-    const res = await emitWithAck(getSocket(token), 'update_room_settings', {
-      roomCode: room?.roomCode,
-      settings,
+    const response = await apiRequest(`/api/rooms/${room?.roomCode}/settings`, {
+      method: 'PATCH',
+      body: { settings },
+      token,
     });
-    setRoom(res.room);
+    setRoom(response.room);
   };
 
   const kickPlayer = async (targetUserId) => {
-    const res = await emitWithAck(getSocket(token), 'kick_player', {
-      roomCode: room?.roomCode,
-      targetUserId,
+    const response = await apiRequest(`/api/rooms/${room?.roomCode}/kick`, {
+      method: 'POST',
+      body: { targetUserId },
+      token,
     });
-    setRoom(res.room);
+    setRoom(response.room);
   };
 
   const leaveRoom = async () => {
-    if (room?.roomCode) {
-      await emitWithAck(getSocket(token), 'player_left', { roomCode: room.roomCode }).catch(() => {});
+    if (roomCode) {
+      await apiRequest(`/api/rooms/${roomCode}/leave`, { method: 'POST', token });
     }
     setRoom(null);
+    setRoomCode(null);
     setMatch(null);
     setMatchResults(null);
     setCurrentQuestion(null);
+    setLeaderboard([]);
     navigate('/dashboard');
   };
 
   const startGame = async () => {
-    await emitWithAck(getSocket(token), 'start_game', { roomCode: room?.roomCode });
+    const response = await apiRequest(`/api/rooms/${room?.roomCode}/start`, {
+      method: 'POST',
+      token,
+    });
+    setMatch(response.match);
+    setLeaderboard(response.match?.leaderboard || []);
+    navigate(`/arena/${room.roomCode}`);
   };
 
   const submitAnswer = async (selectedIndex) => {
-    return emitWithAck(getSocket(token), 'submit_answer', {
-      roomCode: match?.roomCode || room?.roomCode,
-      questionNumber,
-      selectedIndex,
+    const response = await apiRequest(`/api/rooms/${match?.roomCode || room?.roomCode}/answer`, {
+      method: 'POST',
+      body: { questionNumber, selectedIndex },
+      token,
     });
+    const feedback = response.result;
+    setLastAnswerFeedback(feedback);
+    if (feedback?.isCorrect) {
+      soundFX.correct(user?.soundEnabled);
+    } else if (feedback) {
+      soundFX.wrong(user?.soundEnabled);
+    }
+    return response;
   };
 
   const playAgain = async () => {
-    await emitWithAck(getSocket(token), 'play_again', {
-      roomCode: matchResults?.roomCode || room?.roomCode,
+    const code = matchResults?.roomCode || room?.roomCode;
+    const response = await apiRequest(`/api/rooms/${code}/play-again`, {
+      method: 'POST',
+      token,
     });
+    setRoom(response.room);
+    setRoomCode(response.room.roomCode);
   };
 
-  const syncRoomState = async (roomCode) => {
-    const res = await emitWithAck(getSocket(token), 'sync_state', { roomCode });
-    if (res?.room) setRoom(res.room);
-    if (res?.match) {
-      setMatch(res.match);
-      setLeaderboard(res.match.leaderboard || []);
+  const syncRoomState = async (code) => {
+    const response = await apiRequest(`/api/rooms/${code}`, { token });
+    if (response.room) {
+      setRoom(response.room);
+      setRoomCode(response.room.roomCode);
+      setMatch(response.match || null);
+      setLeaderboard(response.match?.leaderboard || []);
+      if (response.myState) {
+        setMyStats(response.myState);
+        setQuestionNumber(response.myState.questionNumber);
+        setCurrentQuestion(response.myState.question);
+        setQuestionStartedAtMs(response.myState.questionStartedAtMs);
+      }
     }
-    if (res?.myState) {
-      setMyStats(res.myState);
-      setQuestionNumber(res.myState.questionNumber);
-      setCurrentQuestion(res.myState.question);
-      setQuestionStartedAtMs(res.myState.questionStartedAtMs);
-    }
-    return res;
+    return response;
+  };
+
+  const loadMatchResults = async (matchId) => {
+    const results = await apiRequest(`/api/matches/${matchId}`, { token });
+    setMatchResults(results);
+    return results;
   };
 
   return (
@@ -336,6 +383,7 @@ export function ArenaProvider({ children }) {
         currentQuestion,
         questionNumber,
         questionStartedAtMs,
+        serverTimeOffsetMs,
         myStats,
         lastAnswerFeedback,
         energyPulse,
@@ -352,6 +400,7 @@ export function ArenaProvider({ children }) {
         submitAnswer,
         playAgain,
         syncRoomState,
+        loadMatchResults,
       }}
     >
       {children}

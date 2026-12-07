@@ -1,156 +1,165 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
+import {
+  createUserWithEmailAndPassword,
+  onAuthStateChanged,
+  signInAnonymously,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  updateProfile as updateFirebaseProfile,
+} from 'firebase/auth';
 import { apiRequest } from '../services/api';
-import { disconnectSocket, getSocket } from '../services/socket';
-import { isSupabaseAuthConfigured, supabaseClient } from '../services/supabaseClient';
+import {
+  auth,
+  firebaseConfigError,
+  googleProvider,
+  isFirebaseConfigured,
+} from '../services/firebase';
 
 const AuthContext = createContext(null);
-let guestSessionPromise;
+let anonymousSignInPromise;
 
-function createGuestSession() {
-  if (!guestSessionPromise) {
-    const username = `Player-${Math.random().toString(36).slice(2, 8)}`;
-    guestSessionPromise = apiRequest('/api/auth/guest', {
-      method: 'POST',
-      body: { username },
-    }).finally(() => {
-      guestSessionPromise = null;
+function signInAsGuest() {
+  if (!anonymousSignInPromise) {
+    anonymousSignInPromise = signInAnonymously(auth).finally(() => {
+      anonymousSignInPromise = null;
     });
   }
-  return guestSessionPromise;
+  return anonymousSignInPromise;
+}
+
+function firebaseSetupError() {
+  return new Error(firebaseConfigError || 'Firebase is unavailable. Check the Firebase configuration and reload the app.');
+}
+
+async function loadProfile(firebaseUser, initialProfile) {
+  const token = await firebaseUser.getIdToken();
+  if (initialProfile) {
+    await apiRequest('/api/auth/profile', {
+      method: 'POST',
+      body: initialProfile,
+      token,
+    });
+  }
+  const response = await apiRequest('/api/auth/me', { token });
+  return { token, user: response.user };
 }
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
-  const [token, setToken] = useState(() => localStorage.getItem('mind_arena_token'));
+  const [token, setToken] = useState(null);
   const [loading, setLoading] = useState(true);
   const [startupError, setStartupError] = useState('');
 
   useEffect(() => {
-    let active = true;
-    async function hydrate() {
-      try {
-        if (token) {
-          try {
-            const res = await apiRequest('/api/auth/me', { token });
-            if (active) {
-              setUser(res.user);
-              setStartupError('');
-              getSocket(token);
-            }
-            return;
-          } catch {
-            localStorage.removeItem('mind_arena_token');
-          }
-        } else if (isSupabaseAuthConfigured) {
-          try {
-            const { data } = await supabaseClient.auth.getSession();
-            const accessToken = data?.session?.access_token;
-            if (accessToken) {
-              const res = await apiRequest('/api/auth/supabase-exchange', {
-                method: 'POST',
-                body: { accessToken },
-              });
-              if (active) {
-                localStorage.setItem('mind_arena_token', res.token);
-                setToken(res.token);
-                setUser(res.user);
-                setStartupError('');
-                getSocket(res.token);
-              }
-              return;
-            }
-          } catch {
-            // Fall back to an anonymous guest session if an OAuth session is stale.
-          }
-        }
+    if (!isFirebaseConfigured || !auth) {
+      setStartupError(firebaseSetupError().message);
+      setLoading(false);
+      return undefined;
+    }
 
-        const res = await createGuestSession();
-        if (active) {
-          localStorage.setItem('mind_arena_token', res.token);
-          setToken(res.token);
-          setUser(res.user);
-          setStartupError('');
-          getSocket(res.token);
+    let active = true;
+    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
+      if (!active) return;
+      if (!firebaseUser) {
+        try {
+          await signInAsGuest();
+        } catch (error) {
+          if (active) {
+            setStartupError(error.message || 'Unable to start a guest session.');
+            setLoading(false);
+          }
         }
-      } catch (err) {
+        return;
+      }
+
+      try {
+        const session = await loadProfile(firebaseUser);
+        if (active) {
+          setUser(session.user);
+          setToken(session.token);
+          setStartupError('');
+        }
+      } catch (error) {
         if (active) {
           setUser(null);
-          setStartupError(err.message || 'Unable to start guest play.');
+          setToken(null);
+          setStartupError(error.message || 'Unable to load your Firebase profile.');
         }
       } finally {
         if (active) setLoading(false);
       }
-    }
-    hydrate();
+    });
+
     return () => {
       active = false;
+      unsubscribe();
     };
-  }, [token]);
-
-  const setSession = (nextToken, nextUser) => {
-    localStorage.setItem('mind_arena_token', nextToken);
-    setToken(nextToken);
-    setUser(nextUser);
-    setStartupError('');
-    getSocket(nextToken);
-  };
+  }, []);
 
   const loginGuest = async (username, avatarId) => {
-    const res = await apiRequest('/api/auth/guest', {
-      method: 'POST',
-      body: { username, avatarId },
-    });
-    setSession(res.token, res.user);
-    return res.user;
+    if (!auth) throw firebaseSetupError();
+    let firebaseUser = auth.currentUser;
+    if (firebaseUser && !firebaseUser.isAnonymous) {
+      await signOut(auth);
+      firebaseUser = null;
+    }
+    if (!firebaseUser) firebaseUser = (await signInAsGuest()).user;
+    const session = await loadProfile(firebaseUser, { username, avatarId });
+    setUser(session.user);
+    setToken(session.token);
+    return session.user;
   };
 
   const registerEmail = async ({ email, password, username, avatarId }) => {
-    const res = await apiRequest('/api/auth/register', {
-      method: 'POST',
-      body: { email, password, username, avatarId },
-    });
-    setSession(res.token, res.user);
-    return res.user;
+    if (!auth) throw firebaseSetupError();
+    const credential = await createUserWithEmailAndPassword(auth, email.trim(), password);
+    await updateFirebaseProfile(credential.user, { displayName: username.trim() });
+    const session = await loadProfile(credential.user, { username, avatarId });
+    setUser(session.user);
+    setToken(session.token);
+    return session.user;
   };
 
   const loginEmail = async ({ email, password }) => {
-    const res = await apiRequest('/api/auth/login', {
-      method: 'POST',
-      body: { email, password },
-    });
-    setSession(res.token, res.user);
-    return res.user;
+    if (!auth) throw firebaseSetupError();
+    const credential = await signInWithEmailAndPassword(auth, email.trim(), password);
+    const session = await loadProfile(credential.user);
+    setUser(session.user);
+    setToken(session.token);
+    return session.user;
   };
 
   const loginWithGoogle = async () => {
-    if (!isSupabaseAuthConfigured) {
-      throw new Error('Google Login requires VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY to be configured.');
-    }
-    const { error } = await supabaseClient.auth.signInWithOAuth({
-      provider: 'google',
-      options: { redirectTo: `${window.location.origin}/auth` },
-    });
-    if (error) throw error;
+    if (!auth) throw firebaseSetupError();
+    const credential = await signInWithPopup(auth, googleProvider);
+    const session = await loadProfile(credential.user);
+    setUser(session.user);
+    setToken(session.token);
+    return session.user;
   };
 
   const updateProfile = async (updates) => {
-    const res = await apiRequest('/api/profile', {
+    if (!auth?.currentUser) throw new Error('Sign in before updating your profile.');
+    const currentToken = await auth.currentUser.getIdToken();
+    const response = await apiRequest('/api/profile', {
       method: 'PATCH',
       body: updates,
-      token,
+      token: currentToken,
     });
-    setUser(res.user);
-    return res.user;
+    if (updates.username) {
+      await updateFirebaseProfile(auth.currentUser, { displayName: updates.username.trim() });
+    }
+    setUser(response.user);
+    setToken(currentToken);
+    return response.user;
   };
 
   const logout = async () => {
-    localStorage.removeItem('mind_arena_token');
-    disconnectSocket();
-    if (isSupabaseAuthConfigured) {
-      await supabaseClient.auth.signOut().catch(() => {});
-    }
-    setToken(null);
+    if (!auth) return;
+    await signOut(auth);
     setUser(null);
+    setToken(null);
   };
 
   return (

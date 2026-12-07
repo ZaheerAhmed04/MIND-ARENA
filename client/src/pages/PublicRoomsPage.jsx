@@ -1,51 +1,62 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Search, RefreshCw, Users, PlusCircle, AlertCircle, Globe } from 'lucide-react';
+import { onValue, ref } from 'firebase/database';
 import { apiRequest } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { useArena } from '../context/ArenaContext';
-import { getSocket } from '../services/socket';
+import { database } from '../services/firebase';
 
 export function PublicRoomsPage() {
-  const { user, token } = useAuth();
+  const { user } = useAuth();
   const { joinRoom } = useArena();
   const navigate = useNavigate();
 
-  const [rooms, setRooms] = useState([]);
+  const [allRooms, setAllRooms] = useState([]);
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [joiningCode, setJoiningCode] = useState(null);
 
-  const loadRooms = async (query = search) => {
+  const refreshRooms = async () => {
     setLoading(true);
     try {
-      const res = await apiRequest(`/api/rooms?search=${encodeURIComponent(query)}`);
-      setRooms(res.rooms || []);
-    } catch (err) {
-      setError(err.message);
+      const response = await apiRequest('/api/rooms');
+      setAllRooms(response.rooms || []);
+      setError('');
+    } catch (requestError) {
+      setError(requestError.message || 'Could not load public rooms.');
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    loadRooms('');
-  }, []);
+    refreshRooms();
+    if (!database || !user) return undefined;
+    setLoading(true);
+    const stop = onValue(
+      ref(database, 'publicRooms'),
+      (snapshot) => {
+        setAllRooms(Object.values(snapshot.val() || {}));
+        setError('');
+        setLoading(false);
+      },
+      (error) => {
+        setError(error.message || 'Could not load public rooms.');
+        setLoading(false);
+      }
+    );
+    return stop;
+  }, [user?.id]);
 
-  useEffect(() => {
-    if (!token) return;
-    const socket = getSocket(token);
-    if (!socket) return;
-    const handler = () => loadRooms(search);
-    socket.on('public_rooms_changed', handler);
-    return () => socket.off('public_rooms_changed', handler);
-  }, [token, search]);
-
-  const handleSearchSubmit = (e) => {
-    e.preventDefault();
-    loadRooms(search);
-  };
+  const rooms = allRooms
+    .filter((room) => room.status === 'waiting')
+    .filter((room) => {
+      const query = search.trim().toLowerCase();
+      return !query || room.roomName.toLowerCase().includes(query) || room.roomCode.toLowerCase().includes(query);
+    })
+    .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
 
   const handleJoin = async (roomCode) => {
     if (!user) {
@@ -95,7 +106,7 @@ export function PublicRoomsPage() {
       </div>
 
       {/* Search Bar */}
-      <form onSubmit={handleSearchSubmit} className="flex gap-3">
+      <form onSubmit={(event) => event.preventDefault()} className="flex gap-3">
         <div className="relative flex-1">
           <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-3.5" />
           <input
@@ -103,7 +114,6 @@ export function PublicRoomsPage() {
             value={search}
             onChange={(e) => {
               setSearch(e.target.value);
-              loadRooms(e.target.value);
             }}
             placeholder="Search public rooms by Room Name or Code..."
             className="w-full pl-10 pr-4 py-3 rounded-xl bg-slate-900/90 border border-white/10 text-slate-100 placeholder-slate-500 focus:outline-none focus:border-cyan-400"
@@ -111,7 +121,7 @@ export function PublicRoomsPage() {
         </div>
         <button
           type="button"
-          onClick={() => loadRooms(search)}
+          onClick={refreshRooms}
           className="px-4 py-3 rounded-xl bg-white/5 border border-white/10 text-slate-300 hover:text-white hover:bg-white/10 transition cursor-pointer"
           title="Refresh Rooms"
         >

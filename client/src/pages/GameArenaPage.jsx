@@ -32,6 +32,7 @@ export function GameArenaPage() {
     currentQuestion,
     questionNumber,
     questionStartedAtMs,
+    serverTimeOffsetMs,
     myStats,
     lastAnswerFeedback,
     energyPulse,
@@ -47,9 +48,9 @@ export function GameArenaPage() {
   const [showMobileOpponents, setShowMobileOpponents] = useState(false);
 
   useEffect(() => {
-    const id = setInterval(() => setNowMs(Date.now()), 250);
+    const id = setInterval(() => setNowMs(Date.now() + serverTimeOffsetMs), 250);
     return () => clearInterval(id);
-  }, []);
+  }, [serverTimeOffsetMs]);
 
   useEffect(() => {
     if (!match && roomCode) {

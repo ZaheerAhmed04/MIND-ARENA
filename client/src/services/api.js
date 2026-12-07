@@ -1,15 +1,18 @@
-const API_BASE = import.meta.env.VITE_API_URL || '';
+import { auth } from './firebase';
+
+const API_BASE = import.meta.env.DEV ? import.meta.env.VITE_API_URL || '' : '';
 
 export function getApiUrl(path) {
   return `${API_BASE}${path}`;
 }
 
 export async function apiRequest(path, { method = 'GET', body, token } = {}) {
-  const headers = { 'Content-Type': 'application/json' };
-  const authToken = token || localStorage.getItem('mind_arena_token');
+  const headers = {};
+  const authToken = (await auth?.currentUser?.getIdToken()) || token;
   if (authToken) {
     headers.Authorization = `Bearer ${authToken}`;
   }
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
 
   const res = await fetch(getApiUrl(path), {
     method,

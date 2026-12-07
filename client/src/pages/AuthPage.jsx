@@ -3,7 +3,6 @@ import { useNavigate } from 'react-router-dom';
 import { UserCheck, Mail, Lock, Sparkles, AlertCircle } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { AVATAR_LIST } from '../utils/avatars';
-import { isSupabaseAuthConfigured } from '../services/supabaseClient';
 
 export function AuthPage() {
   const { loginGuest, registerEmail, loginEmail, loginWithGoogle } = useAuth();
@@ -41,6 +40,7 @@ export function AuthPage() {
     setError('');
     try {
       await loginWithGoogle();
+      navigate('/dashboard');
     } catch (err) {
       setError(err.message);
     }
@@ -198,7 +198,7 @@ export function AuthPage() {
             onClick={handleGoogle}
             className="w-full py-3 rounded-xl bg-white/5 border border-white/15 hover:bg-white/10 text-slate-200 text-sm font-medium transition cursor-pointer"
           >
-            Continue with Google {!isSupabaseAuthConfigured && '(Requires Supabase OAuth env)'}
+            Continue with Google
           </button>
         </div>
       </div>

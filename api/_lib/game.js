@@ -105,7 +105,7 @@ export function rankPlayers(players) {
 
 export function createPlayerQuestion(engine, userId) {
   const gamePlayer = engine.game?.players?.[userId];
-  if (!gamePlayer || gamePlayer.status === 'eliminated') return null;
+  if (engine.game?.status !== 'PLAYING' || !gamePlayer || gamePlayer.status === 'eliminated') return null;
   const question = getMatchQuestion(engine.game.questionSeed, gamePlayer.questionNumber - 1, engine.room.difficulty);
   return {
     version: gamePlayer.questionNumber,

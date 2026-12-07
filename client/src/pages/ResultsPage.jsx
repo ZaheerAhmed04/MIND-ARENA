@@ -1,5 +1,5 @@
-import React from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { useEffect, useRef, useState } from 'react';
+import { useNavigate, useParams } from 'react-router-dom';
 import { Trophy, RotateCcw, LayoutDashboard, Crown, Medal } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useArena } from '../context/ArenaContext';
@@ -7,14 +7,26 @@ import { AvatarBadge } from '../components/AvatarBadge';
 
 export function ResultsPage() {
   const { user } = useAuth();
-  const { matchResults, room, playAgain, leaveRoom } = useArena();
+  const { matchResults, room, playAgain, leaveRoom, loadMatchResults } = useArena();
+  const { matchId } = useParams();
   const navigate = useNavigate();
+  const [resultsError, setResultsError] = useState('');
+  const loadedMatchIdRef = useRef(null);
+
+  useEffect(() => {
+    if (matchResults || !matchId || loadedMatchIdRef.current === matchId) return;
+    loadedMatchIdRef.current = matchId;
+    loadMatchResults(matchId).catch((error) => {
+      setResultsError(error.message || 'Could not load these match results.');
+    });
+  }, [matchId, matchResults]);
 
   if (!matchResults) {
     return (
       <div className="max-w-lg mx-auto px-4 py-16 text-center">
         <div className="arena-card rounded-3xl p-8 space-y-4">
           <h2 className="font-display text-xl font-bold text-white">No Active Match Results</h2>
+          {resultsError && <p className="text-sm text-rose-300">{resultsError}</p>}
           <button
             onClick={() => navigate('/dashboard')}
             className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-cyan-500 to-purple-600 text-white font-semibold text-sm cursor-pointer"

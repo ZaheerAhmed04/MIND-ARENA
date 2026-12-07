@@ -9,6 +9,7 @@ import { createStore } from './db/index.js';
 import { GameManager } from './engine/gameManager.js';
 import { createApiRouter } from './routes/apiRoutes.js';
 import { registerSocketHandlers } from './socket/registerSocketHandlers.js';
+import { handleApiRequest } from '../../api/handler.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -32,17 +33,28 @@ export function createMindArenaApp(options = {}) {
     },
   });
 
-  const store = options.store || createStore({ dbPath: options.dbPath, forceSqlite: options.forceSqlite });
+  const useFirebaseApi = options.useFirebaseApi ?? Boolean(
+    process.env.FIREBASE_SERVICE_ACCOUNT ||
+    (process.env.FIREBASE_CLIENT_EMAIL && process.env.FIREBASE_PRIVATE_KEY)
+  );
+  const store = options.store || createStore({
+    dbPath: options.dbPath,
+    forceSqlite: options.forceSqlite || useFirebaseApi,
+  });
   const gameManager = new GameManager(store, io);
 
-  app.use(
-    '/api',
-    createApiRouter({
-      store,
-      gameManager,
-      enableRateLimit: options.enableRateLimit !== false,
-    })
-  );
+  if (useFirebaseApi) {
+    app.use('/api', (req, res) => handleApiRequest(req, res));
+  } else {
+    app.use(
+      '/api',
+      createApiRouter({
+        store,
+        gameManager,
+        enableRateLimit: options.enableRateLimit !== false,
+      })
+    );
+  }
 
   registerSocketHandlers(io, store, gameManager);
 
