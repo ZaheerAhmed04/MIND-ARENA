@@ -1,7 +1,6 @@
 import React from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import {
-  BrainCircuit,
   LayoutDashboard,
   Globe,
   Trophy,
@@ -34,8 +33,8 @@ export function Navbar() {
       <header className="sticky top-0 z-40 border-b border-cyan-500/15 bg-[#070913]/85 backdrop-blur-xl">
         <div className="max-w-7xl mx-auto px-4 h-16 flex items-center justify-between gap-4">
           <Link to={user ? '/dashboard' : '/'} className="flex items-center gap-2.5 group">
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-cyan-400 to-purple-600 flex items-center justify-center shadow-lg shadow-cyan-500/20">
-              <BrainCircuit className="w-5 h-5 text-white" />
+            <div className="w-9 h-9 rounded-xl overflow-hidden shadow-lg shadow-cyan-500/20">
+              <img src="/mind-arena-logo.png" alt="" className="w-full h-full object-cover" />
             </div>
             <div>
               <span className="font-display font-bold tracking-wider text-lg bg-gradient-to-r from-cyan-300 via-sky-200 to-purple-300 bg-clip-text text-transparent">
