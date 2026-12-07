@@ -1,0 +1,11 @@
+node_modules/
+dist/
+build/
+.env
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+server/data/*.db*
+.DS_Store
+android/app/build/
+android/.gradle/
